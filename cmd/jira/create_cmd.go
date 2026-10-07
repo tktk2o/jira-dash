@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -143,7 +144,7 @@ func flagFields(f createFlags) preset.Fields {
 // applyPreset makes p the defaults under f: an explicit flag wins a scalar, and
 // lists are merged so a flag adds to the policy's labels rather than dropping them.
 func applyPreset(f createFlags, p preset.Preset) createFlags {
-	m := preset.Merge(p.Fields(), flagFields(f))
+	m := p.Resolve(flagFields(f))
 	f.project, f.issueType, f.sprint = m.Project, m.Type, m.Sprint
 	f.assignee, f.priority, f.parent = m.Assignee, m.Priority, m.Parent
 	f.storyPoints, f.team = m.StoryPoints, m.Team
@@ -224,17 +225,14 @@ func runCreate(ctx context.Context, client jiraClient, args []string, stdout io.
 		return err
 	}
 
+	var editErr error
 	if hasEdit {
-		if err := client.Edit(ctx, issue.Key, edit); err != nil {
-			// The issue itself was created; only the extra fields failed.
-			// Naming the key here is the difference between "nothing
-			// happened" and "go finish this by hand".
-			return fmt.Errorf("created %s, but applying the remaining fields failed: %w", issue.Key, err)
-		}
+		editErr = client.Edit(ctx, issue.Key, edit)
 	}
-
 	var transitionErr error
 	if f.status != "" {
+		// Attempted even after a failed edit: the two are independent, and the
+		// caller should not have to redo the move by hand as well.
 		transitionErr = client.Transition(ctx, issue.Key, f.status)
 	}
 	if hasEdit || f.status != "" {
@@ -246,10 +244,17 @@ func runCreate(ctx context.Context, client jiraClient, args []string, stdout io.
 	if err := writeCreateOutput(stdout, format, issue); err != nil {
 		return err
 	}
+	// Printed after the key on purpose: the issue exists, and the key is what
+	// the caller needs to finish by hand.
+	var errs []error
+	if editErr != nil {
+		errs = append(errs, fmt.Errorf("applying the remaining fields failed: %w", editErr))
+	}
 	if transitionErr != nil {
-		// Printed after the key on purpose: the issue exists, and the key is what
-		// the caller needs to finish the move by hand.
-		return fmt.Errorf("created %s, but moving it to %q failed: %w", issue.Key, f.status, transitionErr)
+		errs = append(errs, fmt.Errorf("moving it to %q failed: %w", f.status, transitionErr))
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("created %s, but %w", issue.Key, errors.Join(errs...))
 	}
 	return nil
 }

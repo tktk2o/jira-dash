@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -216,7 +217,13 @@ func (c *Client) BoardSprint(ctx context.Context, projectKey, board, spec string
 			}
 			return Sprint{}, err
 		}
-		sprints = append(sprints, got...)
+		for _, sp := range got {
+			// Two boards can share a sprint; counting it twice would make a
+			// single active sprint look ambiguous.
+			if !slices.ContainsFunc(sprints, func(o Sprint) bool { return o.ID == sp.ID }) {
+				sprints = append(sprints, sp)
+			}
+		}
 	}
 	if !found {
 		return Sprint{}, fmt.Errorf("no board named %q found for project %q", board, projectKey)

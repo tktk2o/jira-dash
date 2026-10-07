@@ -30,7 +30,7 @@ type Preset struct {
 	// Sprint is "active" (the one active sprint of Board) or a sprint name
 	// prefix, matched like `jira create --sprint`.
 	Sprint string `yaml:"sprint"`
-	// Status is moved to after create. Jira has no way to create straight into a
+	// Status (a transition name or the status it lands on) is moved to after create. Jira has no way to create straight into a
 	// status, so this is a transition, and it can fail independently of the create.
 	Status string `yaml:"status"`
 	// StoryPoints is a pointer so that an omitted key differs from an explicit 0.
@@ -131,6 +131,23 @@ func Merge(base, over Fields) Fields {
 		FixVersions: union(base.FixVersions, over.FixVersions),
 		Components:  union(base.Components, over.Components),
 	}
+}
+
+// Resolve is Merge(p.Fields(), over) with one more rule: a label in over that
+// belongs to a requireOneOfLabels group replaces the preset's own pick from that
+// group. Plain union would keep both, and the policy would then reject a
+// perfectly deliberate override.
+func (p Preset) Resolve(over Fields) Fields {
+	base := p.Fields()
+	for _, group := range p.RequireOneOfLabels {
+		if countIn(over.Labels, group) == 0 {
+			continue
+		}
+		base.Labels = slices.DeleteFunc(base.Labels, func(l string) bool {
+			return slices.Contains(group, l) && !slices.Contains(over.Labels, l)
+		})
+	}
+	return Merge(base, over)
 }
 
 func union(a, b []string) []string {

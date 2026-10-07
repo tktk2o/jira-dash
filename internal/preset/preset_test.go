@@ -116,3 +116,18 @@ createPresets:
 		t.Errorf("invalid preset err = %v", err)
 	}
 }
+
+func TestResolveLetsAGivenGroupLabelReplaceThePresetsPick(t *testing.T) {
+	p := Preset{
+		Labels:             []string{"技術負債", "ユーザ影響あり"},
+		RequireOneOfLabels: [][]string{{"ユーザ影響あり", "ユーザ影響なし"}},
+	}
+	got := p.Resolve(Fields{Labels: []string{"ユーザ影響なし", "x"}})
+	want := []string{"技術負債", "ユーザ影響なし", "x"}
+	if !reflect.DeepEqual(got.Labels, want) {
+		t.Errorf("labels = %q, want %q", got.Labels, want)
+	}
+	if got := p.Resolve(Fields{Labels: []string{"x"}}); !reflect.DeepEqual(got.Labels, []string{"技術負債", "ユーザ影響あり", "x"}) {
+		t.Errorf("unrelated override changed the group pick: %q", got.Labels)
+	}
+}

@@ -6,6 +6,8 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
+
+	"jira-dash/internal/preset"
 )
 
 // The help said "create keys come from the config" while four configured keys
@@ -103,4 +105,16 @@ func columnOf(line, text string) int {
 		return -1
 	}
 	return runewidth.StringWidth(line[:i])
+}
+
+func TestHelpShowsThePresetTypeWhenTheKeyHasNone(t *testing.T) {
+	m := newTestModel(t, fakeSearcher{})
+	m.cfg.CreatePresets = map[string]preset.Preset{"story": {Type: "Story"}}
+	m.cfg.Create = []CreateKey{{Key: "c", Preset: "story"}}
+	for _, e := range helpEntries(m) {
+		if e.keys == "c" && e.what == "new Story" {
+			return
+		}
+	}
+	t.Error("no entry reading \"new Story\"")
 }

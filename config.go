@@ -411,6 +411,11 @@ func LoadConfig(path string) (*Config, error) {
 			return nil, fmt.Errorf("%s: create key %q uses unknown preset %q (want one of %q)",
 				path, k.Key, k.Preset, slices.Sorted(maps.Keys(c.CreatePresets)))
 		}
+		// A subtask lives in its parent's project; a preset project would send the
+		// create to another one, which Jira rejects.
+		if k.Parent && p.Project != "" {
+			return nil, fmt.Errorf("%s: create key %q is parent: true but preset %q sets project", path, k.Key, k.Preset)
+		}
 		// The preset may supply the type, so a bare key is only an error when
 		// nothing else names one.
 		if k.Key == "" || (k.Type == "" && p.Type == "") {

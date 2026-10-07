@@ -740,3 +740,18 @@ createPresets:
 		})
 	}
 }
+
+func TestLoadConfigRejectsAParentKeyWhosePresetSetsProject(t *testing.T) {
+	_, err := LoadConfig(writeConfig(t, `
+jiraSections:
+  - title: Mine
+    jql: assignee = currentUser()
+createPresets:
+  sub: {project: DG, type: サブタスク}
+create:
+  - {key: s, preset: sub, parent: true}
+`))
+	if err == nil || !strings.Contains(err.Error(), "sets project") {
+		t.Errorf("err = %v", err)
+	}
+}

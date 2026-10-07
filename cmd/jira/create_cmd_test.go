@@ -241,3 +241,21 @@ func TestCreatePresetUnknownNameIsAnError(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestCreatePresetStillTransitionsAfterAFailedEdit(t *testing.T) {
+	fc := &fakeClient{createdIssue: jirapkg.Issue{Key: "DG-1"}, issue: jirapkg.Issue{Key: "DG-1"}, editErr: errors.New("edit boom")}
+	var buf bytes.Buffer
+	err := runCreate(context.Background(), fc, []string{
+		"--config", writePresetConfig(t), "--preset", "deigo-story", "-s", "x",
+		"--story-points", "3", "--parent", "DG-100", "-l", "ユーザ影響なし",
+	}, &buf)
+	if err == nil || !strings.Contains(err.Error(), "edit boom") {
+		t.Errorf("err = %v, want the edit failure", err)
+	}
+	if fc.lastTransitionTo != "進行中" {
+		t.Errorf("transition = %q, want it attempted anyway", fc.lastTransitionTo)
+	}
+	if !strings.Contains(buf.String(), "DG-1") {
+		t.Errorf("stdout = %q, want the key", buf.String())
+	}
+}

@@ -232,6 +232,10 @@ func (c *Client) Edit(ctx context.Context, key string, e Edit) error {
 type Transition struct {
 	ID   string
 	Name string
+	// To is the status the transition lands on. It can differ from Name
+	// ("Start progress" lands on "In Progress"), and a caller who knows the
+	// status but not the workflow's verb needs to match on it.
+	To string
 }
 
 // rawTransition is one element of GET /issue/{key}/transitions' `transitions`
@@ -260,7 +264,7 @@ func (c *Client) Transitions(ctx context.Context, key string) ([]Transition, err
 		// enough that reporting To.Name here would be a confusing surprise
 		// for a caller who typed the transition's label. Kept as the
 		// transition's own name.
-		out = append(out, Transition{ID: t.ID, Name: t.Name})
+		out = append(out, Transition{ID: t.ID, Name: t.Name, To: t.To.Name})
 	}
 	return out, nil
 }
@@ -271,7 +275,25 @@ type transitionRequest struct {
 	} `json:"transition"`
 }
 
-// Transition moves key through the transition named statusName, matched
+// pickTransition matches name case-insensitively, preferring a transition's own
+// name over the status it lands on: the transition name is what the CLI has
+// always taken, and the status match only fills in when no verb matches.
+func pickTransition(ts []Transition, name string) (Transition, bool) {
+	for _, t := range ts {
+		if strings.EqualFold(t.Name, name) {
+			return t, true
+		}
+	}
+	for _, t := range ts {
+		if t.To != "" && strings.EqualFold(t.To, name) {
+			return t, true
+		}
+	}
+	return Transition{}, false
+}
+
+// Transition moves key through the transition named statusName - or, failing
+// that, the one landing on a status of that name - matched
 // case-insensitively against Transitions' own list. An unmatched name is the
 // single most common way this call fails - a typo, or a status this issue's
 // current workflow state cannot reach - so the error lists every name that
@@ -281,12 +303,10 @@ func (c *Client) Transition(ctx context.Context, key, statusName string) error {
 	if err != nil {
 		return err
 	}
-	for _, t := range transitions {
-		if strings.EqualFold(t.Name, statusName) {
-			var req transitionRequest
-			req.Transition.ID = t.ID
-			return c.do(ctx, http.MethodPost, "/issue/"+key+"/transitions", req, nil)
-		}
+	if t, ok := pickTransition(transitions, statusName); ok {
+		var req transitionRequest
+		req.Transition.ID = t.ID
+		return c.do(ctx, http.MethodPost, "/issue/"+key+"/transitions", req, nil)
 	}
 
 	names := make([]string, len(transitions))

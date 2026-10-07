@@ -126,7 +126,7 @@ defaults:
 #
 #   sprint: active   board のアクティブスプリント（1つだけでなければエラー。board 必須）
 #                    スプリント名の前方一致も書ける
-#   status           作成後にこのステータスへ遷移させる（遷移に失敗しても課題は作成済み）
+#   status           作成後にこのステータスへ遷移させる。遷移名でも遷移先ステータス名でもよい（遷移に失敗しても課題は作成済み）
 #   required         storyPoints / parent / fixVersions / sprint / assignee / components /
 #                    priority / labels / team / startDate / targetStart / due
 #   requireOneOfLabels  各グループからちょうど1つ（両方付けるのも違反）

@@ -309,3 +309,46 @@ func TestTransitionListsCandidatesWhenNameDoesNotMatch(t *testing.T) {
 		t.Errorf("error should list the available candidates, got %v", err)
 	}
 }
+
+func TestPickTransition(t *testing.T) {
+	ts := []Transition{
+		{ID: "1", Name: "Start progress", To: "進行中"},
+		{ID: "2", Name: "進行中", To: "Review"},
+		{ID: "3", Name: "Done", To: "完了"},
+	}
+	tests := []struct{ name, want string }{
+		{"Start progress", "1"},
+		{"done", "3"},
+		{"完了", "3"},
+		{"進行中", "2"}, // the transition's own name beats a status match
+		{"nope", ""},
+	}
+	for _, tt := range tests {
+		got, ok := pickTransition(ts, tt.name)
+		if got.ID != tt.want || ok != (tt.want != "") {
+			t.Errorf("pickTransition(%q) = %+v, %v; want id %q", tt.name, got, ok, tt.want)
+		}
+	}
+}
+
+func TestTransitionAcceptsTheTargetStatusName(t *testing.T) {
+	var postedID string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"transitions":[{"id":"11","name":"Start progress","to":{"name":"進行中"}}]}`))
+			return
+		}
+		var req transitionRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		postedID = req.Transition.ID
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	if err := newTestClient(t, srv.URL).Transition(context.Background(), "ABC-1", "進行中"); err != nil {
+		t.Fatal(err)
+	}
+	if postedID != "11" {
+		t.Errorf("posted transition id = %q, want 11", postedID)
+	}
+}

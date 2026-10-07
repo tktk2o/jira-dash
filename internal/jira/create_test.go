@@ -465,3 +465,22 @@ func TestBoardSprintIgnoresOtherBoards(t *testing.T) {
 		t.Errorf("unknown board err = %v", err)
 	}
 }
+
+func TestBoardSprintCountsASharedSprintOnce(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/rest/agile/1.0/board", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"values":[{"id":1,"name":"Deigo"},{"id":2,"name":"Deigo"}],"isLast":true}`))
+	})
+	for _, id := range []string{"1", "2"} {
+		mux.HandleFunc("/rest/agile/1.0/board/"+id+"/sprint", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"values":[{"id":20,"name":"Deigo 1","state":"active"}],"isLast":true}`))
+		})
+	}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	got, err := newTestClient(t, srv.URL).BoardSprint(context.Background(), "PROJ", "Deigo", ActiveSprintSpec)
+	if err != nil || got.ID != 20 {
+		t.Fatalf("got %+v, %v; want sprint 20", got, err)
+	}
+}

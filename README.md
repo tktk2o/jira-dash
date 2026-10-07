@@ -400,7 +400,7 @@ createPresets:
     type: Story
     board: Deigo
     sprint: active # the one active sprint of board Deigo; a sprint name prefix also works
-    status: 進行中 # transitioned to after the create
+    status: 進行中 # transitioned to after the create; a transition name or its target status name
     required: [storyPoints, parent, fixVersions]
     requireOneOfLabels:
       - [ユーザ影響あり, ユーザ影響なし] # exactly one of these

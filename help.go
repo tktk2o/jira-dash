@@ -37,7 +37,7 @@ func helpEntries(m Model) []helpEntry {
 		{"q", "quit"},
 	}
 	for _, ck := range m.cfg.Create {
-		out = append(out, helpEntry{ck.Key, "new " + ck.Type})
+		out = append(out, helpEntry{ck.Key, "new " + orDefault(ck.Type, m.cfg.CreatePresets[ck.Preset].Type)})
 	}
 	for _, kb := range m.cfg.Keybindings.Issues {
 		out = append(out, helpEntry{kb.Key, orDefault(kb.Name, kb.Command)})
