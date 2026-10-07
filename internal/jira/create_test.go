@@ -400,3 +400,68 @@ func TestCreateSendsDescriptionAsADF(t *testing.T) {
 		t.Errorf("description = %+v, want a versioned ADF doc", doc)
 	}
 }
+
+func TestPickBoardSprint(t *testing.T) {
+	sprints := []Sprint{
+		{ID: 1, Name: "Deigo 0720", State: "future"},
+		{ID: 2, Name: "Deigo 0713", State: "active"},
+		{ID: 3, Name: "Deigo 0706", State: "closed"},
+	}
+	tests := []struct {
+		name    string
+		sprints []Sprint
+		spec    string
+		wantID  int
+		wantErr string
+	}{
+		{"active means the one active sprint", sprints, "active", 2, ""},
+		{"no active sprint", sprints[:1], "active", 0, "no active sprint"},
+		{"two active sprints are ambiguous", []Sprint{sprints[1], {ID: 4, Name: "Deigo B", State: "active"}}, "active", 0, "2 active sprints"},
+		{"prefix prefers active over future", sprints, "Deigo", 2, ""},
+		{"prefix falls back to future", sprints[:1], "Deigo", 1, ""},
+		{"never a closed sprint", sprints[2:], "Deigo", 0, "no active or future sprint"},
+		{"numeric id", sprints, "1", 1, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := pickBoardSprint(tt.sprints, tt.spec, "Deigo")
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || got.ID != tt.wantID {
+				t.Errorf("got %+v, %v; want sprint %d", got, err, tt.wantID)
+			}
+		})
+	}
+}
+
+// BoardSprint must read only the named board's sprints: another board in the
+// same project can have its own active sprint, and picking that one would file
+// the issue into the wrong team's iteration.
+func TestBoardSprintIgnoresOtherBoards(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/rest/agile/1.0/board", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"values":[{"id":1,"name":"Other"},{"id":2,"name":"Deigo"}],"isLast":true}`))
+	})
+	mux.HandleFunc("/rest/agile/1.0/board/1/sprint", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"values":[{"id":10,"name":"Other 1","state":"active"}],"isLast":true}`))
+	})
+	mux.HandleFunc("/rest/agile/1.0/board/2/sprint", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"values":[{"id":20,"name":"Deigo 1","state":"active"}],"isLast":true}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	c := newTestClient(t, srv.URL)
+	got, err := c.BoardSprint(context.Background(), "PROJ", "Deigo", ActiveSprintSpec)
+	if err != nil || got.ID != 20 {
+		t.Fatalf("got %+v, %v; want sprint 20", got, err)
+	}
+	if _, err := c.BoardSprint(context.Background(), "PROJ", "Nope", ActiveSprintSpec); err == nil ||
+		!strings.Contains(err.Error(), `no board named "Nope"`) {
+		t.Errorf("unknown board err = %v", err)
+	}
+}

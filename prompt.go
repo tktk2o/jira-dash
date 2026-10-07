@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"jira-dash/internal/preset"
 )
 
 // choicesLoadedMsg carries the reply from a choicesFrom: transitions/assignees
@@ -308,6 +310,7 @@ func (m Model) openCreatePrompt(ck CreateKey) (tea.Model, tea.Cmd) {
 	m.creating = true
 	m.createType = ck.Type
 	m.createParent = ck.Parent
+	m.createPreset = ck.Preset
 	m.openPrompt(createInputHeight)
 	return m, nil
 }
@@ -331,24 +334,16 @@ func (m Model) handleCreateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.status = "the row this create was based on is gone"
 			return m, nil
 		}
-		req := NewIssueRequest{
-			Project: row.Project.Key,
-			Type:    m.createType,
-			Summary: summary,
+		var pp *preset.Preset
+		if p, ok := m.cfg.CreatePresets[m.createPreset]; ok {
+			pp = &p
 		}
-		if m.createParent {
-			req.Parent = row.Key
-			// Deliberately no Sprint here: a subtask inherits its parent's
-			// sprint, and many Jira configurations reject an explicit sprint
-			// on a subtask create outright. Setting it would either be
-			// ignored or fail the whole create depending on the site.
-		} else if sprint, ok := row.CurrentSprint(); ok {
-			req.Sprint = sprint.Name
-		}
+		req, missing := buildCreateRequest(
+			CreateKey{Type: m.createType, Parent: m.createParent}, pp, row, summary)
 
 		m.closePrompt()
 		m.status = "creating " + req.Type + "..."
-		return m, createIssue(m.searcher, m.active, req)
+		return m, createIssue(m.searcher, m.active, req, missing)
 
 	case tea.KeyEsc, tea.KeyCtrlC:
 		m.closePrompt()
@@ -368,7 +363,7 @@ func (m Model) updatePrompt(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // closePrompt is a method rather than the same three assignments at each exit.
 func (m *Model) closePrompt() {
-	m.creating, m.createParent, m.asking, m.askKey = false, false, false, ""
+	m.creating, m.createParent, m.createPreset, m.asking, m.askKey = false, false, "", false, ""
 	m.prompt.Reset()
 	m.prompt.Blur()
 }
@@ -390,15 +385,80 @@ type createdMsg struct {
 	issue Issue
 	idx   int
 	err   error
+	// warnings are post-create steps that failed; missing are preset rules the
+	// dashboard could not collect. Both leave the issue created.
+	warnings, missing []string
 }
 
-func createIssue(s Searcher, idx int, req NewIssueRequest) tea.Cmd {
+// buildCreateRequest turns the row under the cursor, the create key and its
+// optional preset into the request, and lists the preset's required items the
+// request leaves unmet. Pure so the policy is testable without a model; the
+// dashboard asks only for the summary, hence reports the rest instead of blocking.
+func buildCreateRequest(ck CreateKey, pp *preset.Preset, row Issue, summary string) (NewIssueRequest, []string) {
+	req := NewIssueRequest{Project: row.Project.Key, Type: ck.Type, Summary: summary}
+	if ck.Parent {
+		req.Parent = row.Key
+		// Deliberately no Sprint here: a subtask inherits its parent's sprint, and
+		// many Jira configurations reject an explicit sprint on a subtask create
+		// outright. Setting it would either be ignored or fail the whole create
+		// depending on the site.
+	} else if sprint, ok := row.CurrentSprint(); ok {
+		req.Sprint = sprint.Name
+	}
+	if pp == nil {
+		return req, nil
+	}
+
+	fields := pp.Fields()
+	if req.Type == "" {
+		req.Type = pp.Type
+	}
+	if pp.Project != "" {
+		// The row's sprint belongs to the row's project, so it cannot follow the
+		// issue into another one.
+		if pp.Project != req.Project && pp.Sprint == "" {
+			req.Sprint = ""
+		}
+		req.Project = pp.Project
+	}
+	if !ck.Parent && pp.Sprint != "" {
+		req.Sprint, req.Board = pp.Sprint, pp.Board
+	}
+
+	// A subtask create already carries its parent; sending the preset's through
+	// the follow-up edit would overwrite it.
+	if ck.Parent {
+		fields.Parent = ""
+	}
+	check := fields
+	check.Sprint = req.Sprint
+	if req.Parent != "" {
+		check.Parent = req.Parent
+	}
+	req.After = &AfterCreate{Fields: fields, Status: pp.Status}
+	return req, preset.Missing(check, pp.Required, pp.RequireOneOfLabels)
+}
+
+// createdStatus is the status line after a create: the key, then anything the
+// preset wanted that did not happen.
+func createdStatus(key string, warnings, missing []string) string {
+	status := "created " + key
+	if len(warnings) > 0 {
+		status += " (" + strings.Join(warnings, "; ") + ")"
+	}
+	if len(missing) > 0 {
+		status += " - missing: " + strings.Join(missing, ", ")
+	}
+	return status
+}
+
+func createIssue(s Searcher, idx int, req NewIssueRequest, missing []string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), fetchTimeout)
 		defer cancel()
 
-		created, err := s.Create(ctx, req)
-		return createdMsg{issue: created, idx: idx, err: err}
+		created, warnings, err := s.Create(ctx, req)
+		return createdMsg{issue: created, idx: idx, err: err, warnings: warnings, missing: missing}
 	}
 }
 

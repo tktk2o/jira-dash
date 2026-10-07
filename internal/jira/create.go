@@ -19,6 +19,9 @@ type NewIssue struct {
 	Summary     string
 	Description string
 	Sprint      string
+	// Board scopes Sprint to the board with this name. Empty means every board
+	// of the project, which is what a bare --sprint has always meant.
+	Board string
 	// Parent makes this issue a subtask of the named key. Sent as the
 	// "parent" field the same way edit.go's Parent does, since the create
 	// and edit endpoints take the same shape for it.
@@ -63,7 +66,7 @@ func (c *Client) Create(ctx context.Context, n NewIssue) (Issue, error) {
 	}
 
 	if n.Sprint != "" {
-		sprint, err := c.ActiveSprint(ctx, n.ProjectKey, n.Sprint)
+		sprint, err := c.resolveSprint(ctx, n)
 		if err != nil {
 			return Issue{}, err
 		}
@@ -85,7 +88,8 @@ func (c *Client) Create(ctx context.Context, n NewIssue) (Issue, error) {
 
 // rawBoard is one element of GET /board's `values` array.
 type rawBoard struct {
-	ID int `json:"id"`
+	ID   int    `json:"id"`
+	Name string `json:"name"`
 }
 
 // boardsResponse is one page of GET /board. IsLast is the agile API's own
@@ -173,6 +177,101 @@ func (c *Client) ActiveSprint(ctx context.Context, projectKey, prefix string) (S
 		return future, nil
 	}
 	return Sprint{}, fmt.Errorf("no active or future sprint named %q found for project %q", prefix, projectKey)
+}
+
+// ActiveSprintSpec asks BoardSprint for the board's single active sprint
+// instead of matching a name.
+const ActiveSprintSpec = "active"
+
+func (c *Client) resolveSprint(ctx context.Context, n NewIssue) (Sprint, error) {
+	if n.Board == "" {
+		return c.ActiveSprint(ctx, n.ProjectKey, n.Sprint)
+	}
+	return c.BoardSprint(ctx, n.ProjectKey, n.Board, n.Sprint)
+}
+
+// BoardSprint resolves spec against the board named board. "active" must match
+// exactly one active sprint: unlike a name prefix there is nothing to prefer
+// between two, and guessing would file the issue into the wrong iteration.
+// Anything else is a name prefix or id with ActiveSprint's own preference
+// (active over future, never closed).
+func (c *Client) BoardSprint(ctx context.Context, projectKey, board, spec string) (Sprint, error) {
+	boards, err := c.listBoards(ctx, projectKey)
+	if err != nil {
+		return Sprint{}, err
+	}
+	var sprints []Sprint
+	var found bool
+	for _, b := range boards {
+		if b.Name != board {
+			continue
+		}
+		found = true
+		got, err := c.listSprints(ctx, b.ID)
+		if err != nil {
+			// Same kanban-board 400 as ActiveSprint: not a failure, just no sprints.
+			var statusErr *httpStatusError
+			if errors.As(err, &statusErr) && statusErr.StatusCode() == http.StatusBadRequest {
+				continue
+			}
+			return Sprint{}, err
+		}
+		sprints = append(sprints, got...)
+	}
+	if !found {
+		return Sprint{}, fmt.Errorf("no board named %q found for project %q", board, projectKey)
+	}
+	return pickBoardSprint(sprints, spec, board)
+}
+
+// maxNamedSprints caps how many sprint names an "ambiguous" error lists.
+const maxNamedSprints = 5
+
+// pickBoardSprint is BoardSprint's choice with the I/O taken out.
+func pickBoardSprint(sprints []Sprint, spec, board string) (Sprint, error) {
+	if spec == ActiveSprintSpec {
+		var active []Sprint
+		for _, s := range sprints {
+			if s.State == "active" {
+				active = append(active, s)
+			}
+		}
+		switch len(active) {
+		case 1:
+			return active[0], nil
+		case 0:
+			return Sprint{}, fmt.Errorf("board %q has no active sprint", board)
+		}
+		names := make([]string, 0, maxNamedSprints)
+		for _, s := range active[:min(len(active), maxNamedSprints)] {
+			names = append(names, s.Name)
+		}
+		return Sprint{}, fmt.Errorf("board %q has %d active sprints (%s); name one with --sprint",
+			board, len(active), strings.Join(names, ", "))
+	}
+
+	wantedID, byIDErr := strconv.Atoi(spec)
+	var future Sprint
+	var haveFuture bool
+	for _, s := range sprints {
+		matches := spec == "" || (byIDErr == nil && s.ID == wantedID) ||
+			(byIDErr != nil && strings.HasPrefix(s.Name, spec))
+		if !matches {
+			continue
+		}
+		switch s.State {
+		case "active":
+			return s, nil
+		case "future":
+			if !haveFuture {
+				future, haveFuture = s, true
+			}
+		}
+	}
+	if haveFuture {
+		return future, nil
+	}
+	return Sprint{}, fmt.Errorf("no active or future sprint named %q found on board %q", spec, board)
 }
 
 // listBoards walks every page of GET /board for a project, stopping at

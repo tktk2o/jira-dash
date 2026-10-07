@@ -351,6 +351,47 @@ create:
 のキーは3行。枠の高さは**表から引かれる** — 画面の下に足すのではないので、フッターが
 画面外に落ちない。
 
+### 作成プリセット（`createPresets`）
+
+チームの起票ルールに名前を付けたもの。`create` キーの `preset:` と
+`jira create --preset NAME` の両方から使える。
+
+```yaml
+createPresets:
+  deigo-story:
+    type: Story
+    board: Deigo
+    sprint: active # board のアクティブスプリント（スプリント名の前方一致も可）
+    status: 進行中 # 作成後にこのステータスへ遷移
+    required: [storyPoints, parent, fixVersions]
+    requireOneOfLabels:
+      - [ユーザ影響あり, ユーザ影響なし] # ちょうど1つ
+  deigo-tech-debt: # 案件ではないチケット用
+    type: Story
+    board: Deigo
+    sprint: active
+    status: 進行中
+    labels: [技術負債]
+    required: [storyPoints, parent, fixVersions]
+    requireOneOfLabels:
+      - [ユーザ影響あり, ユーザ影響なし]
+
+create:
+  - key: c
+    preset: deigo-story
+```
+
+- **CLI**: プリセットがデフォルトになり、明示したフラグがスカラーを上書き、
+  `labels` / `fixVersions` / `components` はマージ（重複除外）。`required` と
+  `requireOneOfLabels` の不足は**まとめて**エラーになり、何も作られない。`--dry-run` は
+  解決後のリクエストと検証結果を出す。`sprint: active` は board にアクティブスプリントが
+  無い・複数ある場合エラー。`status` への遷移に失敗しても課題キーは出力され、終了コードは
+  非 0。プリセットは `--config` / `$JIRA_DASH_CONFIG` / `~/.config/jira-dash/config.yml` から読む。
+- **ダッシュボード**: 聞くのは今まで通りタイトルだけ。プリセットの `project` と `sprint` は
+  カーソル行からの継承より優先。story points や parent は入力できないので作成は止めず、
+  作成後にステータス行へ `created DG-7 - missing: storyPoints, parent` と出す。
+  存在しないプリセット名・未知の `required` 名・`board` 無しの `sprint: active` は起動時エラー。
+
 ## 設定リファレンス
 
 - **キャッシュ**: セクションの内容は `~/.cache/jira-dash/` にキャッシュされ、まず

@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
 	"strconv"
 
 	"gopkg.in/yaml.v3"
+
+	"jira-dash/internal/preset"
 )
 
 const (
@@ -35,7 +38,10 @@ type Config struct {
 	Defaults    Defaults    `yaml:"defaults"`
 	Keybindings Keybindings `yaml:"keybindings"`
 	Create      []CreateKey `yaml:"create"`
-	Theme       Theme       `yaml:"theme"`
+	// CreatePresets are named team-policy bundles a create key (or `jira create
+	// --preset`) applies: defaults for the new issue plus the fields it must have.
+	CreatePresets map[string]preset.Preset `yaml:"createPresets"`
+	Theme         Theme                    `yaml:"theme"`
 }
 
 // CreateKey binds a key to an issue type. Which types a site offers is
@@ -51,6 +57,10 @@ type CreateKey struct {
 	// Jira, so a non-subtask type here surfaces as Jira's own rejection at
 	// create time, not as a load-time error. Defaults to false.
 	Parent bool `yaml:"parent"`
+	// Preset names a createPresets entry to apply. The dashboard still asks only
+	// for the summary, so a rule it cannot collect (story points, say) is
+	// reported after the create instead of blocking it.
+	Preset string `yaml:"preset"`
 }
 
 // Section is one tab. The JQL owns what the tab is; everything else here trims
@@ -388,10 +398,23 @@ func LoadConfig(path string) (*Config, error) {
 	// another: handleKey tries the dashboard's own switch, then the create keys,
 	// then the issue keybindings, so a key claimed twice silently loses in that
 	// order. Refusing at load is the only place the loser is still visible.
+	for _, name := range slices.Sorted(maps.Keys(c.CreatePresets)) {
+		if err := c.CreatePresets[name].Validate(); err != nil {
+			return nil, fmt.Errorf("%s: createPresets.%s: %w", path, name, err)
+		}
+	}
+
 	claimed := map[string]string{}
 	for _, k := range c.Create {
-		if k.Key == "" || k.Type == "" {
-			return nil, fmt.Errorf("%s: every create entry needs both a key and a type", path)
+		p, known := c.CreatePresets[k.Preset]
+		if k.Preset != "" && !known {
+			return nil, fmt.Errorf("%s: create key %q uses unknown preset %q (want one of %q)",
+				path, k.Key, k.Preset, slices.Sorted(maps.Keys(c.CreatePresets)))
+		}
+		// The preset may supply the type, so a bare key is only an error when
+		// nothing else names one.
+		if k.Key == "" || (k.Type == "" && p.Type == "") {
+			return nil, fmt.Errorf("%s: every create entry needs both a key and a type (directly or from its preset)", path)
 		}
 		if err := claimKey(path, claimed, k.Key, "create key"); err != nil {
 			return nil, err

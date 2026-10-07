@@ -4,6 +4,7 @@ import (
 	"context"
 
 	jirapkg "jira-dash/internal/jira"
+	"jira-dash/internal/preset"
 )
 
 // Issue, Sprint, Comment and JiraTime live in internal/jira: the CLI and the
@@ -34,7 +35,9 @@ type Searcher interface {
 	Search(ctx context.Context, jql string, limit int) ([]Issue, error)
 	Issue(ctx context.Context, key string) (string, error)
 	Comments(ctx context.Context, key string) ([]Comment, error)
-	Create(ctx context.Context, req NewIssueRequest) (Issue, error)
+	// Create returns warnings beside the issue: steps after the create (extra
+	// fields, the status move) that failed while the issue itself exists.
+	Create(ctx context.Context, req NewIssueRequest) (Issue, []string, error)
 	Transitions(ctx context.Context, key string) ([]Transition, error)
 	AssignableUsers(ctx context.Context, issueKey, query string) ([]User, error)
 	// BulkIssues prefetches descriptions for many issues in one round trip -
@@ -68,6 +71,18 @@ type NewIssueRequest struct {
 	// subtask inherits its parent's sprint, and Jira rejects setting one
 	// explicitly on many configurations.
 	Parent string
+	// Board scopes Sprint to the board with this name; set only by a preset.
+	Board string
+	// After is what a preset asks for once the issue exists. A pointer so a
+	// request without a preset stays comparable.
+	After *AfterCreate
+}
+
+// AfterCreate is the follow-up work a preset adds to a create: the fields
+// Create has no slot for, and the status to move to.
+type AfterCreate struct {
+	Fields preset.Fields
+	Status string
 }
 
 // commentsMax mirrors cmd/jira's own default (comment_cmd.go's
@@ -102,14 +117,33 @@ func (a Adapter) Comments(ctx context.Context, key string) ([]Comment, error) {
 }
 
 // Create files a new issue. It is the one call in this program that writes.
-func (a Adapter) Create(ctx context.Context, req NewIssueRequest) (Issue, error) {
-	return a.Client.Create(ctx, jirapkg.NewIssue{
+func (a Adapter) Create(ctx context.Context, req NewIssueRequest) (Issue, []string, error) {
+	issue, err := a.Client.Create(ctx, jirapkg.NewIssue{
 		ProjectKey: req.Project,
 		Type:       req.Type,
 		Summary:    req.Summary,
 		Sprint:     req.Sprint,
+		Board:      req.Board,
 		Parent:     req.Parent,
 	})
+	if err != nil || req.After == nil {
+		return issue, nil, err
+	}
+
+	// Past this point the issue exists, so a failure is a warning, never an
+	// error: failing the whole call would read as "nothing was created".
+	var warnings []string
+	if edit, ok := preset.ToEdit(req.After.Fields); ok {
+		if err := a.Client.Edit(ctx, issue.Key, edit); err != nil {
+			warnings = append(warnings, "fields not applied: "+err.Error())
+		}
+	}
+	if req.After.Status != "" {
+		if err := a.Client.Transition(ctx, issue.Key, req.After.Status); err != nil {
+			warnings = append(warnings, "not moved to "+req.After.Status+": "+err.Error())
+		}
+	}
+	return issue, warnings, nil
 }
 
 // Transitions lists the status changes key can make right now, for the

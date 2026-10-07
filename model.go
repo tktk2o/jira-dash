@@ -158,6 +158,8 @@ type Model struct {
 	// parent: true - the new issue's parent is the row under the cursor
 	// instead of the row being where the new issue merely lands beside.
 	createParent bool
+	// createPreset is the createPresets entry the create key named, if any.
+	createPreset string
 
 	// The ask prompt collects an instruction to hand a configured command, which
 	// in practice means handing it to Claude. askKey is which keybinding opened
@@ -400,7 +402,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = "create failed: " + msg.err.Error()
 			return m, nil
 		}
-		m.status = "created " + msg.issue.Key
+		m.status = createdStatus(msg.issue.Key, msg.warnings, msg.missing)
 		// Refresh the section it went into, so the new row appears without an r.
 		if msg.idx >= 0 && msg.idx < len(m.sections) {
 			m.sections[msg.idx].loading = true

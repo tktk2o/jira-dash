@@ -38,14 +38,14 @@ type fakeSearcher struct {
 	nearRateLimit  bool
 }
 
-func (f fakeSearcher) Create(_ context.Context, req NewIssueRequest) (Issue, error) {
+func (f fakeSearcher) Create(_ context.Context, req NewIssueRequest) (Issue, []string, error) {
 	if f.created != nil {
 		*f.created = append(*f.created, req)
 	}
 	if f.err != nil {
-		return Issue{}, f.err
+		return Issue{}, nil, f.err
 	}
-	return Issue{Key: "NEW-1", URL: "https://example.atlassian.net/browse/NEW-1"}, nil
+	return Issue{Key: "NEW-1", URL: "https://example.atlassian.net/browse/NEW-1"}, nil, nil
 }
 
 func (f fakeSearcher) Search(_ context.Context, jql string, _ int) ([]Issue, error) {

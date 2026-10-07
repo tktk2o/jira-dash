@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"jira-dash/internal/preset"
 )
 
 func TestFilterNarrowsRowsWithoutRefetching(t *testing.T) {
@@ -1001,5 +1003,76 @@ func TestFilterAcceptsSpaces(t *testing.T) {
 	}
 	if m.filterDraft != "two words" {
 		t.Errorf("filterDraft = %q, want %q", m.filterDraft, "two words")
+	}
+}
+
+func TestBuildCreateRequest(t *testing.T) {
+	row := Issue{Key: "ABC-1", Sprint: []Sprint{{ID: 1, Name: "Team 1", State: "active"}}}
+	row.Project.Key = "ABC"
+	story := &preset.Preset{
+		Project: "DG", Type: "Story", Board: "Deigo", Sprint: "active", Status: "進行中",
+		Labels: []string{"技術負債"}, Required: []string{"storyPoints", "parent", "sprint"},
+		RequireOneOfLabels: [][]string{{"ユーザ影響あり", "ユーザ影響なし"}},
+	}
+	tests := []struct {
+		name        string
+		ck          CreateKey
+		pp          *preset.Preset
+		want        NewIssueRequest
+		wantMissing []string
+		wantStatus  string
+	}{
+		{"no preset inherits from the row", CreateKey{Type: "Task"}, nil,
+			NewIssueRequest{Project: "ABC", Type: "Task", Summary: "s", Sprint: "Team 1"}, nil, ""},
+		{"preset project and sprint override the row", CreateKey{}, story,
+			NewIssueRequest{Project: "DG", Type: "Story", Summary: "s", Sprint: "active", Board: "Deigo"},
+			[]string{"storyPoints", "parent", "ユーザ影響あり|ユーザ影響なし"}, "進行中"},
+		{"key type wins over preset type", CreateKey{Type: "Task"}, story,
+			NewIssueRequest{Project: "DG", Type: "Task", Summary: "s", Sprint: "active", Board: "Deigo"},
+			[]string{"storyPoints", "parent", "ユーザ影響あり|ユーザ影響なし"}, "進行中"},
+		{"row sprint is not carried into another project", CreateKey{Type: "Task"},
+			&preset.Preset{Project: "DG"},
+			NewIssueRequest{Project: "DG", Type: "Task", Summary: "s"}, nil, ""},
+		{"parent create takes the row as parent and no sprint", CreateKey{Type: "サブタスク", Parent: true},
+			&preset.Preset{Sprint: "Team", Required: []string{"parent", "sprint"}},
+			NewIssueRequest{Project: "ABC", Type: "サブタスク", Summary: "s", Parent: "ABC-1"}, []string{"sprint"}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, missing := buildCreateRequest(tt.ck, tt.pp, row, "s")
+			after := got.After
+			got.After = nil
+			if got != tt.want {
+				t.Errorf("request = %+v, want %+v", got, tt.want)
+			}
+			if !reflect.DeepEqual(missing, tt.wantMissing) {
+				t.Errorf("missing = %q, want %q", missing, tt.wantMissing)
+			}
+			if tt.pp == nil {
+				if after != nil {
+					t.Errorf("After = %+v, want nil without a preset", after)
+				}
+				return
+			}
+			if after.Status != tt.wantStatus {
+				t.Errorf("status = %q, want %q", after.Status, tt.wantStatus)
+			}
+		})
+	}
+}
+
+func TestCreatedStatus(t *testing.T) {
+	tests := []struct {
+		warnings, missing []string
+		want              string
+	}{
+		{nil, nil, "created ABC-2"},
+		{nil, []string{"storyPoints", "parent"}, "created ABC-2 - missing: storyPoints, parent"},
+		{[]string{"not moved to 進行中: x"}, []string{"parent"}, "created ABC-2 (not moved to 進行中: x) - missing: parent"},
+	}
+	for _, tt := range tests {
+		if got := createdStatus("ABC-2", tt.warnings, tt.missing); got != tt.want {
+			t.Errorf("createdStatus = %q, want %q", got, tt.want)
+		}
 	}
 }

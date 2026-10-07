@@ -119,6 +119,47 @@ defaults:
 #       type: サブタスク
 #       parent: true
 
+# createPresets はチームの起票ルールに名前を付けたもの。create キーの `preset:` と
+# `jira create --preset NAME` の両方から使う。ダッシュボードが聞くのはタイトルだけ
+# なので、story points のように打てない必須項目は、作成を止めずに作成後
+# ステータス行へ "missing: ..." と出す（CLI は送信前に全部まとめてエラーにする）。
+#
+#   sprint: active   board のアクティブスプリント（1つだけでなければエラー。board 必須）
+#                    スプリント名の前方一致も書ける
+#   status           作成後にこのステータスへ遷移させる（遷移に失敗しても課題は作成済み）
+#   required         storyPoints / parent / fixVersions / sprint / assignee / components /
+#                    priority / labels / team / startDate / targetStart / due
+#   requireOneOfLabels  各グループからちょうど1つ（両方付けるのも違反）
+#
+# CLI では明示したフラグがスカラー値を上書きし、labels / fixVersions / components は
+# preset の値とマージされる（重複は除く）。
+#
+#   createPresets:
+#     deigo-story:
+#       type: Story
+#       board: Deigo
+#       sprint: active
+#       status: 進行中
+#       required: [storyPoints, parent, fixVersions]
+#       requireOneOfLabels:
+#         - [ユーザ影響あり, ユーザ影響なし]
+#     # 案件ではない（技術負債の）チケット用
+#     deigo-tech-debt:
+#       type: Story
+#       board: Deigo
+#       sprint: active
+#       status: 進行中
+#       labels: [技術負債]
+#       required: [storyPoints, parent, fixVersions]
+#       requireOneOfLabels:
+#         - [ユーザ影響あり, ユーザ影響なし]
+#
+#   create:
+#     - key: c
+#       preset: deigo-story
+#     - key: C
+#       preset: deigo-tech-debt
+
 # Every {{...}} value is substituted already shell-quoted, because a Jira
 # title is free text and this command is run through `sh -c`. Do NOT add your
 # own quotes around a variable — `-n {{.IssueKey}}` is right, `-n "{{.IssueKey}}"`
