@@ -159,6 +159,12 @@ defaults:
 #       preset: deigo-story
 #     - key: C
 #       preset: deigo-tech-debt
+#     - {key: "E", preset: deigo-story, parentFrom: epics}
+#
+# parentFrom: epics first lists the project's unresolved Epics (the preset's
+# project, else the cursor row's) to pick from - type to filter, esc cancels -
+# then asks the title and creates the issue under that Epic. The sprint is kept
+# (unlike parent: true). Not combinable with parent: true.
 
 # Every {{...}} value is substituted already shell-quoted, because a Jira
 # title is free text and this command is run through `sh -c`. Do NOT add your

@@ -244,6 +244,11 @@ func (m Model) handleChooseKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		key, value := m.chooseKey, list[m.chooseCursor].Value
+		if m.pickingEpic {
+			ck := m.pendingCreate
+			m.closeChoosePrompt()
+			return m.startCreate(ck, value)
+		}
 		m.closeChoosePrompt()
 		return m.runUserKeybindingWithChoice(key, value)
 	case tea.KeyEsc, tea.KeyCtrlC:
@@ -281,7 +286,7 @@ func (m *Model) clampChooseCursor() {
 }
 
 func (m *Model) closeChoosePrompt() {
-	m.choosing = false
+	m.choosing, m.pickingEpic, m.pendingCreate = false, false, CreateKey{}
 	m.chooseKey = ""
 	m.chooseList = nil
 	m.chooseCursor = 0
@@ -303,14 +308,93 @@ func AskPrompt(i Issue, body, instruction string) string {
 }
 
 func (m Model) openCreatePrompt(ck CreateKey) (tea.Model, tea.Cmd) {
-	if _, ok := m.sections[m.active].selected(); !ok {
+	row, ok := m.sections[m.active].selected()
+	if !ok {
 		m.status = "nothing to create from: this section has no rows"
 		return m, nil
 	}
+	if ck.ParentFrom == parentFromEpics {
+		project := row.Project.Key
+		if p := m.cfg.CreatePresets[ck.Preset]; p.Project != "" {
+			project = p.Project
+		}
+		m.chooseSeq++
+		m.loadingChoices = true
+		m.status = "loading epics..."
+		return m, tea.Batch(fetchEpics(m.searcher, m.chooseSeq, ck, row.Key, project), m.spinner.Tick)
+	}
+	return m.startCreate(ck, "")
+}
+
+// epicsLoadedMsg is choicesLoadedMsg's counterpart for the Epic step of a
+// parentFrom: epics create. seq and key guard staleness the same way.
+type epicsLoadedMsg struct {
+	seq     int
+	key     string
+	project string
+	ck      CreateKey
+	list    []Choice
+	err     error
+}
+
+// epicsJQL lists a project's unresolved Epics, most recently touched first.
+func epicsJQL(project string) string {
+	return "project = " + project + " AND issuetype = Epic AND statusCategory != Done ORDER BY updated DESC"
+}
+
+// epicsLimit caps the picker; the type-to-filter box narrows within it.
+const epicsLimit = 100
+
+// epicChoices labels each Epic "KEY summary" and carries the key as the value.
+func epicChoices(epics []Issue) []Choice {
+	out := make([]Choice, len(epics))
+	for i, e := range epics {
+		out[i] = Choice{Label: e.Key + " " + e.Summary, Value: e.Key}
+	}
+	return out
+}
+
+func fetchEpics(s Searcher, seq int, ck CreateKey, rowKey, project string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), fetchTimeout)
+		defer cancel()
+
+		epics, err := s.Search(ctx, epicsJQL(project), epicsLimit)
+		return epicsLoadedMsg{seq: seq, key: rowKey, project: project, ck: ck, list: epicChoices(epics), err: err}
+	}
+}
+
+// handleEpicsLoaded opens the Epic picker, or reports why it cannot.
+func (m Model) handleEpicsLoaded(msg epicsLoadedMsg) (tea.Model, tea.Cmd) {
+	m.loadingChoices = false
+	if msg.seq != m.chooseSeq {
+		return m, nil
+	}
+	if msg.err != nil {
+		m.status = "epics: " + msg.err.Error()
+		return m, nil
+	}
+	if cur, ok := m.sections[m.active].selected(); !ok || cur.Key != msg.key {
+		m.status = ""
+		return m, nil
+	}
+	if len(msg.list) == 0 {
+		m.status = "no open epics in " + msg.project
+		return m, nil
+	}
+	m.status = ""
+	m.choosing, m.pickingEpic, m.pendingCreate = true, true, msg.ck
+	m.chooseKey, m.chooseList, m.chooseCursor, m.chooseFilter = msg.ck.Key, msg.list, 0, ""
+	return m, nil
+}
+
+// startCreate opens the summary box; epic is the parent chosen beforehand, if any.
+func (m Model) startCreate(ck CreateKey, epic string) (tea.Model, tea.Cmd) {
 	m.creating = true
-	m.createType = ck.Type
+	m.createType = orDefault(ck.Type, m.cfg.CreatePresets[ck.Preset].Type)
 	m.createParent = ck.Parent
 	m.createPreset = ck.Preset
+	m.createEpic = epic
 	m.openPrompt(createInputHeight)
 	return m, nil
 }
@@ -339,7 +423,7 @@ func (m Model) handleCreateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			pp = &p
 		}
 		req, missing := buildCreateRequest(
-			CreateKey{Type: m.createType, Parent: m.createParent}, pp, row, summary)
+			CreateKey{Type: m.createType, Parent: m.createParent}, pp, row, m.createEpic, summary)
 
 		m.closePrompt()
 		m.status = "creating " + req.Type + "..."
@@ -363,7 +447,7 @@ func (m Model) updatePrompt(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // closePrompt is a method rather than the same three assignments at each exit.
 func (m *Model) closePrompt() {
-	m.creating, m.createParent, m.createPreset, m.asking, m.askKey = false, false, "", false, ""
+	m.creating, m.createParent, m.createPreset, m.createEpic, m.asking, m.askKey = false, false, "", "", false, ""
 	m.prompt.Reset()
 	m.prompt.Blur()
 }
@@ -394,7 +478,7 @@ type createdMsg struct {
 // optional preset into the request, and lists the preset's required items the
 // request leaves unmet. Pure so the policy is testable without a model; the
 // dashboard asks only for the summary, hence reports the rest instead of blocking.
-func buildCreateRequest(ck CreateKey, pp *preset.Preset, row Issue, summary string) (NewIssueRequest, []string) {
+func buildCreateRequest(ck CreateKey, pp *preset.Preset, row Issue, epic, summary string) (NewIssueRequest, []string) {
 	req := NewIssueRequest{Project: row.Project.Key, Type: ck.Type, Summary: summary}
 	if ck.Parent {
 		req.Parent = row.Key
@@ -402,8 +486,12 @@ func buildCreateRequest(ck CreateKey, pp *preset.Preset, row Issue, summary stri
 		// many Jira configurations reject an explicit sprint on a subtask create
 		// outright. Setting it would either be ignored or fail the whole create
 		// depending on the site.
-	} else if sprint, ok := row.CurrentSprint(); ok {
-		req.Sprint = sprint.Name
+	} else {
+		// A Story under an Epic keeps the row's sprint, unlike a subtask.
+		req.Parent = epic
+		if sprint, ok := row.CurrentSprint(); ok {
+			req.Sprint = sprint.Name
+		}
 	}
 	if pp == nil {
 		return req, nil
@@ -425,9 +513,9 @@ func buildCreateRequest(ck CreateKey, pp *preset.Preset, row Issue, summary stri
 		req.Sprint, req.Board = pp.Sprint, pp.Board
 	}
 
-	// A subtask create already carries its parent; sending the preset's through
-	// the follow-up edit would overwrite it.
-	if ck.Parent {
+	// The create already carries its parent; sending the preset's through the
+	// follow-up edit would overwrite it.
+	if req.Parent != "" {
 		fields.Parent = ""
 	}
 	check := fields

@@ -61,7 +61,14 @@ type CreateKey struct {
 	// for the summary, so a rule it cannot collect (story points, say) is
 	// reported after the create instead of blocking it.
 	Preset string `yaml:"preset"`
+	// ParentFrom asks which issue becomes the parent before the summary is asked:
+	// "epics" lists the project's unresolved Epics. Exclusive with Parent, whose
+	// parent is the cursor row instead.
+	ParentFrom string `yaml:"parentFrom"`
 }
+
+// parentFromEpics is the one accepted CreateKey.ParentFrom value.
+const parentFromEpics = "epics"
 
 // Section is one tab. The JQL owns what the tab is; everything else here trims
 // or labels that result.
@@ -415,6 +422,12 @@ func LoadConfig(path string) (*Config, error) {
 		// create to another one, which Jira rejects.
 		if k.Parent && p.Project != "" {
 			return nil, fmt.Errorf("%s: create key %q is parent: true but preset %q sets project", path, k.Key, k.Preset)
+		}
+		if k.ParentFrom != "" && k.ParentFrom != parentFromEpics {
+			return nil, fmt.Errorf("%s: create key %q has unknown parentFrom %q (want %q)", path, k.Key, k.ParentFrom, parentFromEpics)
+		}
+		if k.ParentFrom != "" && k.Parent {
+			return nil, fmt.Errorf("%s: create key %q sets both parent: true and parentFrom", path, k.Key)
 		}
 		// The preset may supply the type, so a bare key is only an error when
 		// nothing else names one.

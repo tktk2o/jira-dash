@@ -439,6 +439,12 @@ Other preset keys: `project`, `storyPoints`, `labels`, `fixVersions`, `component
   story points, a parent and so on, it creates anyway and then shows the unmet items on
   the status line, e.g. `created DG-7 - missing: storyPoints, parent`. On a
   `parent: true` key the row stays the parent and no sprint is set, as above.
+- **Pick an Epic first**: `{key: "E", preset: deigo-story, parentFrom: epics}` lists the
+  project's unresolved Epics (the preset's `project`, else the cursor row's; labelled
+  `KEY summary`, type to filter), then asks the title and creates the issue with that
+  Epic as its parent, so the preset's `parent` requirement is met. The sprint is kept,
+  unlike `parent: true`; the two options are mutually exclusive. `esc` at either step
+  cancels without creating.
 
 ## Configuration reference
 

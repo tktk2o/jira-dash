@@ -755,3 +755,19 @@ create:
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestLoadConfigParentFromValidation(t *testing.T) {
+	tests := []struct{ name, entry, want string }{
+		{"epics ok", "{key: E, type: Story, parentFrom: epics}", ""},
+		{"exclusive with parent", "{key: E, type: Story, parent: true, parentFrom: epics}", "both parent: true and parentFrom"},
+		{"unknown value", "{key: E, type: Story, parentFrom: sprints}", "unknown parentFrom"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := LoadConfig(writeConfig(t, "jiraSections:\n  - title: Mine\n    jql: assignee = currentUser()\ncreate:\n  - "+tt.entry+"\n"))
+			if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+				t.Errorf("err = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}

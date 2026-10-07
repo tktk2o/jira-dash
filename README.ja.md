@@ -391,6 +391,11 @@ create:
   カーソル行からの継承より優先。story points や parent は入力できないので作成は止めず、
   作成後にステータス行へ `created DG-7 - missing: storyPoints, parent` と出す。
   存在しないプリセット名・未知の `required` 名・`board` 無しの `sprint: active` は起動時エラー。
+- **先に Epic を選ぶ**: `{key: "E", preset: deigo-story, parentFrom: epics}` は、プロジェクト
+  （プリセットの `project`、無ければカーソル行のもの）の未完了 Epic を `KEY summary` で一覧し
+  （入力で絞り込み）、選んだ後にタイトルを聞いて、その Epic を parent として作成する。
+  プリセットの `parent` 必須は満たされる。`parent: true` と違いスプリントは保持され、両者は
+  併用不可。どちらのステップでも `esc` で何も作らずに戻る。
 
 ## 設定リファレンス
 
