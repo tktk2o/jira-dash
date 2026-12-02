@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"jira-dash/internal/preset"
 )
 
 func TestFilterNarrowsRowsWithoutRefetching(t *testing.T) {
@@ -1001,5 +1003,250 @@ func TestFilterAcceptsSpaces(t *testing.T) {
 	}
 	if m.filterDraft != "two words" {
 		t.Errorf("filterDraft = %q, want %q", m.filterDraft, "two words")
+	}
+}
+
+func TestBuildCreateRequest(t *testing.T) {
+	row := Issue{Key: "ABC-1", Sprint: []Sprint{{ID: 1, Name: "Team 1", State: "active"}}}
+	row.Project.Key = "ABC"
+	story := &preset.Preset{
+		Project: "DG", Type: "Story", Board: "Deigo", Sprint: "active", Status: "進行中",
+		Labels: []string{"技術負債"}, Required: []string{"storyPoints", "parent", "sprint"},
+		RequireOneOfLabels: [][]string{{"ユーザ影響あり", "ユーザ影響なし"}},
+	}
+	tests := []struct {
+		name        string
+		ck          CreateKey
+		pp          *preset.Preset
+		want        NewIssueRequest
+		wantMissing []string
+		wantStatus  string
+	}{
+		{"no preset inherits from the row", CreateKey{Type: "Task"}, nil,
+			NewIssueRequest{Project: "ABC", Type: "Task", Summary: "s", Sprint: "Team 1"}, nil, ""},
+		{"preset project and sprint override the row", CreateKey{}, story,
+			NewIssueRequest{Project: "DG", Type: "Story", Summary: "s", Sprint: "active", Board: "Deigo"},
+			[]string{"storyPoints", "parent", "ユーザ影響あり|ユーザ影響なし"}, "進行中"},
+		{"key type wins over preset type", CreateKey{Type: "Task"}, story,
+			NewIssueRequest{Project: "DG", Type: "Task", Summary: "s", Sprint: "active", Board: "Deigo"},
+			[]string{"storyPoints", "parent", "ユーザ影響あり|ユーザ影響なし"}, "進行中"},
+		{"row sprint is not carried into another project", CreateKey{Type: "Task"},
+			&preset.Preset{Project: "DG"},
+			NewIssueRequest{Project: "DG", Type: "Task", Summary: "s"}, nil, ""},
+		{"parent create takes the row as parent and no sprint", CreateKey{Type: "サブタスク", Parent: true},
+			&preset.Preset{Sprint: "Team", Required: []string{"parent", "sprint"}},
+			NewIssueRequest{Project: "ABC", Type: "サブタスク", Summary: "s", Parent: "ABC-1"}, []string{"sprint"}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, missing := buildCreateRequest(tt.ck, tt.pp, row, "", "s")
+			after := got.After
+			got.After = nil
+			if got != tt.want {
+				t.Errorf("request = %+v, want %+v", got, tt.want)
+			}
+			if !reflect.DeepEqual(missing, tt.wantMissing) {
+				t.Errorf("missing = %q, want %q", missing, tt.wantMissing)
+			}
+			if tt.pp == nil {
+				if after != nil {
+					t.Errorf("After = %+v, want nil without a preset", after)
+				}
+				return
+			}
+			if after.Status != tt.wantStatus {
+				t.Errorf("status = %q, want %q", after.Status, tt.wantStatus)
+			}
+		})
+	}
+}
+
+func TestCreatedStatus(t *testing.T) {
+	tests := []struct {
+		warnings, missing []string
+		want              string
+	}{
+		{nil, nil, "created ABC-2"},
+		{nil, []string{"storyPoints", "parent"}, "created ABC-2 - missing: storyPoints, parent"},
+		{[]string{"not moved to 進行中: x"}, []string{"parent"}, "created ABC-2 (not moved to 進行中: x) - missing: parent"},
+	}
+	for _, tt := range tests {
+		if got := createdStatus("ABC-2", tt.warnings, tt.missing); got != tt.want {
+			t.Errorf("createdStatus = %q, want %q", got, tt.want)
+		}
+	}
+}
+
+func TestBuildCreateRequestUnderAnEpic(t *testing.T) {
+	row := Issue{Key: "ABC-1", Sprint: []Sprint{{ID: 1, Name: "Team 1", State: "active"}}}
+	row.Project.Key = "ABC"
+	story := &preset.Preset{
+		Project: "DG", Type: "Story", Board: "Deigo", Sprint: "active", Status: "進行中",
+		Parent: "DG-1", Required: []string{"parent", "sprint"},
+	}
+	got, missing := buildCreateRequest(CreateKey{ParentFrom: parentFromEpics}, story, row, "DG-100", "s")
+	if got.After == nil || got.After.Fields.Parent != "" {
+		t.Errorf("preset parent must not overwrite the epic via the follow-up edit: %+v", got.After)
+	}
+	got.After = nil
+	want := NewIssueRequest{Project: "DG", Type: "Story", Summary: "s", Sprint: "active", Board: "Deigo", Parent: "DG-100"}
+	if got != want {
+		t.Errorf("request = %+v, want %+v", got, want)
+	}
+	if len(missing) != 0 {
+		t.Errorf("missing = %q, want none: parent and sprint are both set", missing)
+	}
+
+	got, _ = buildCreateRequest(CreateKey{Type: "Task", ParentFrom: parentFromEpics}, nil, row, "ABC-9", "s")
+	if got.Parent != "ABC-9" || got.Sprint != "Team 1" {
+		t.Errorf("without a preset the epic is the parent and the row's sprint is kept: %+v", got)
+	}
+}
+
+func TestEpicsJQL(t *testing.T) {
+	want := "project = DG AND issuetype = Epic AND statusCategory != Done ORDER BY updated DESC"
+	if got := epicsJQL("DG"); got != want {
+		t.Errorf("epicsJQL = %q, want %q", got, want)
+	}
+}
+
+func epicsTestModel(t *testing.T, s fakeSearcher) Model {
+	t.Helper()
+	cfg := testConfig()
+	cfg.CreatePresets = map[string]preset.Preset{
+		"story": {Project: "DG", Type: "Story", Sprint: "active", Board: "Deigo", Status: "進行中"},
+	}
+	cfg.Create = []CreateKey{{Key: "E", Preset: "story", ParentFrom: parentFromEpics}}
+	m := NewModel(cfg, s, NewCache(t.TempDir()), fixedNow())
+	m.width, m.height = 200, 40
+	row := Issue{Key: "ABC-1", Summary: "a row"}
+	row.Project.Key = "ABC"
+	next, _ := m.Update(fetchedMsg{idx: 0, issues: []Issue{row}, at: fixedNow()()})
+	return next.(Model)
+}
+
+func runCmd(t *testing.T, m Model, cmd tea.Cmd) Model {
+	t.Helper()
+	if cmd == nil {
+		t.Fatal("expected a command")
+	}
+	// Batches (fetch + spinner tick) are not executed here; find the epics reply.
+	if msg := cmd(); msg != nil {
+		if b, ok := msg.(tea.BatchMsg); ok {
+			for _, c := range b {
+				if r, ok := c().(epicsLoadedMsg); ok {
+					next, _ := m.Update(r)
+					return next.(Model)
+				}
+			}
+			t.Fatal("no epicsLoadedMsg in batch")
+		}
+		next, _ := m.Update(msg)
+		return next.(Model)
+	}
+	return m
+}
+
+func TestParentFromEpicsPicksThenAsksThenCreates(t *testing.T) {
+	var created []NewIssueRequest
+	jql := epicsJQL("DG")
+	m := epicsTestModel(t, fakeSearcher{created: &created, issues: map[string][]Issue{
+		jql: {{Key: "DG-10", Summary: "Alpha"}, {Key: "DG-11", Summary: "Beta"}},
+	}})
+
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("E")})
+	m = next.(Model)
+	if !m.loadingChoices || m.choosing || m.creating {
+		t.Fatalf("should be loading only: loading=%v choosing=%v creating=%v", m.loadingChoices, m.choosing, m.creating)
+	}
+	m = runCmd(t, m, cmd)
+	if !m.choosing || len(m.chooseList) != 2 || m.chooseList[0].Name() != "DG-10 Alpha" {
+		t.Fatalf("picker = %v %+v", m.choosing, m.chooseList)
+	}
+
+	for _, r := range "beta" {
+		m = press(m, string(r))
+	}
+	if got := m.visibleChoices(); len(got) != 1 || got[0].Value != "DG-11" {
+		t.Fatalf("filter did not narrow to DG-11: %+v", got)
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = next.(Model)
+	if m.choosing || !m.creating || m.createEpic != "DG-11" {
+		t.Fatalf("after pick: choosing=%v creating=%v epic=%q", m.choosing, m.creating, m.createEpic)
+	}
+
+	for _, r := range "hello" {
+		m = press(m, string(r))
+	}
+	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
+	m = next.(Model)
+	if cmd == nil {
+		t.Fatal("ctrl+d should create")
+	}
+	cmd()
+	if len(created) != 1 {
+		t.Fatalf("created %d issues, want 1", len(created))
+	}
+	got := created[0]
+	if got.Parent != "DG-11" || got.Project != "DG" || got.Type != "Story" || got.Sprint != "active" || got.Summary != "hello" {
+		t.Errorf("request = %+v", got)
+	}
+}
+
+func TestParentFromEpicsEscCancelsAtEitherStep(t *testing.T) {
+	var created []NewIssueRequest
+	m := epicsTestModel(t, fakeSearcher{created: &created, issues: map[string][]Issue{
+		epicsJQL("DG"): {{Key: "DG-10", Summary: "Alpha"}},
+	}})
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("E")})
+	m = runCmd(t, next.(Model), cmd)
+
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = next.(Model)
+	if m.choosing || m.pickingEpic || m.creating {
+		t.Fatal("esc in the picker should cancel the whole create")
+	}
+
+	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("E")})
+	m = runCmd(t, next.(Model), cmd)
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = next.(Model)
+	if !m.creating {
+		t.Fatal("expected the summary box")
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = next.(Model)
+	if m.creating || m.createEpic != "" || len(created) != 0 {
+		t.Errorf("esc at the summary step should cancel: creating=%v epic=%q created=%d", m.creating, m.createEpic, len(created))
+	}
+}
+
+func TestParentFromEpicsReportsEmptyAndError(t *testing.T) {
+	m := epicsTestModel(t, fakeSearcher{})
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("E")})
+	got := runCmd(t, next.(Model), cmd)
+	if got.choosing || got.loadingChoices || !strings.Contains(got.status, "no open epics in DG") {
+		t.Errorf("empty: choosing=%v loading=%v status=%q", got.choosing, got.loadingChoices, got.status)
+	}
+
+	m = epicsTestModel(t, fakeSearcher{})
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("E")})
+	m = next.(Model)
+	next, _ = m.Update(epicsLoadedMsg{seq: m.chooseSeq, key: "ABC-1", project: "DG", err: errors.New("boom")})
+	m = next.(Model)
+	if m.choosing || !strings.Contains(m.status, "boom") {
+		t.Errorf("error: choosing=%v status=%q", m.choosing, m.status)
+	}
+}
+
+func TestEpicsReplyIsDroppedWhenStale(t *testing.T) {
+	m := epicsTestModel(t, fakeSearcher{})
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("E")})
+	m = next.(Model)
+	next, _ = m.Update(epicsLoadedMsg{seq: m.chooseSeq - 1, key: "ABC-1", project: "DG",
+		list: []Choice{{Value: "DG-1"}}})
+	if next.(Model).choosing {
+		t.Error("a superseded reply must not open the picker")
 	}
 }

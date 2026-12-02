@@ -17,6 +17,9 @@ func createPromptTitle(m Model) string {
 	if !ok {
 		return fmt.Sprintf("new %s…", m.createType)
 	}
+	if m.createEpic != "" {
+		return fmt.Sprintf("new %s under %s…", m.createType, m.createEpic)
+	}
 	if m.createParent {
 		return fmt.Sprintf("new %s under %s…", m.createType, row.Key)
 	}
@@ -102,6 +105,9 @@ func renderPromptBox(m Model, title, inner string, keys string, width int) strin
 // choosePromptTitle names the issue the picked value will be set on, for the same
 // reason the ask box does: the row may have scrolled out of the window.
 func choosePromptTitle(m Model) string {
+	if m.pickingEpic {
+		return fmt.Sprintf("parent epic for new %s…", orDefault(m.pendingCreate.Type, m.cfg.CreatePresets[m.pendingCreate.Preset].Type))
+	}
 	label := "choose"
 	for _, kb := range m.cfg.Keybindings.Issues {
 		if kb.Key == m.chooseKey {

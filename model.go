@@ -158,6 +158,10 @@ type Model struct {
 	// parent: true - the new issue's parent is the row under the cursor
 	// instead of the row being where the new issue merely lands beside.
 	createParent bool
+	// createPreset is the createPresets entry the create key named, if any.
+	createPreset string
+	// createEpic is the Epic picked for a parentFrom: epics key; empty otherwise.
+	createEpic string
 
 	// The ask prompt collects an instruction to hand a configured command, which
 	// in practice means handing it to Claude. askKey is which keybinding opened
@@ -180,6 +184,10 @@ type Model struct {
 	// a picker is already a modal box with nothing else competing for the
 	// keys, so there is no reason to make typing provisional.
 	chooseFilter string
+	// pickingEpic marks the picker as the parentFrom: epics step of a create
+	// rather than a keybinding's; pendingCreate is the key to resume afterwards.
+	pickingEpic   bool
+	pendingCreate CreateKey
 
 	// loadingChoices and chooseSeq back choicesFrom: transitions/assignees, the
 	// two sources that need an API call before the box has anything to show.
@@ -400,7 +408,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = "create failed: " + msg.err.Error()
 			return m, nil
 		}
-		m.status = "created " + msg.issue.Key
+		m.status = createdStatus(msg.issue.Key, msg.warnings, msg.missing)
 		// Refresh the section it went into, so the new row appears without an r.
 		if msg.idx >= 0 && msg.idx < len(m.sections) {
 			m.sections[msg.idx].loading = true
@@ -440,6 +448,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.chooseCursor = 0
 		m.chooseFilter = ""
 		return m, nil
+
+	case epicsLoadedMsg:
+		return m.handleEpicsLoaded(msg)
 
 	case debounceMsg:
 		// A stale tick from a cursor position we have already left.

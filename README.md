@@ -388,6 +388,64 @@ argument), three lines for `prompt: true` keys. The box's height is **subtracted
 the table**, not appended below the screen — so the footer never gets pushed off
 screen.
 
+### Create presets
+
+A **preset** names a team's ticket policy so creation follows it. Define it under
+`createPresets:` and use it from a create key (`preset:`) or from the CLI
+(`jira create --preset NAME`):
+
+```yaml
+createPresets:
+  deigo-story:
+    type: Story
+    board: Deigo
+    sprint: active # the one active sprint of board Deigo; a sprint name prefix also works
+    status: 進行中 # transitioned to after the create; a transition name or its target status name
+    required: [storyPoints, parent, fixVersions]
+    requireOneOfLabels:
+      - [ユーザ影響あり, ユーザ影響なし] # exactly one of these
+  deigo-tech-debt: # same, for work that is not a project ticket
+    type: Story
+    board: Deigo
+    sprint: active
+    status: 進行中
+    labels: [技術負債]
+    required: [storyPoints, parent, fixVersions]
+    requireOneOfLabels:
+      - [ユーザ影響あり, ユーザ影響なし]
+
+create:
+  - key: c
+    preset: deigo-story
+```
+
+Other preset keys: `project`, `storyPoints`, `labels`, `fixVersions`, `components`,
+`parent`, `assignee`, `priority`. `required` accepts `storyPoints`, `parent`,
+`fixVersions`, `sprint`, `assignee`, `components`, `priority`, `labels`, `team`,
+`startDate`, `targetStart`, `due`. A misspelled field name, `sprint: active` without a
+`board`, or a create key naming an unknown preset is a startup error.
+
+- **CLI**: `jira create --preset deigo-story -s "title" --story-points 3 --parent DG-100
+  -l ユーザ影響なし --fix-versions 2026.10`. The preset is the default; an explicit flag
+  overrides a scalar, and `labels` / `fixVersions` / `components` are merged (duplicates
+  dropped). Unmet `required` / `requireOneOfLabels` items are listed all at once and
+  **nothing is created**. `--dry-run` prints the resolved request and the validation
+  result. `sprint: active` fails if the board has no active sprint or more than one. If
+  the transition to `status` fails the key is still printed and the command exits
+  non-zero. The CLI reads the preset from `--config`, `$JIRA_DASH_CONFIG`, or
+  `~/.config/jira-dash/config.yml`.
+- **Dashboard**: still asks only for the title. The preset's `project` and `sprint`
+  override what would be inherited from the cursor row. Because the box cannot collect
+  story points, a parent and so on, it creates anyway and then shows the unmet items on
+  the status line, e.g. `created DG-7 - missing: storyPoints, parent`. On a
+  `parent: true` key the row stays the parent and no sprint is set, as above.
+- **Pick an Epic first**: `{key: "E", preset: deigo-story, parentFrom: epics}` lists the
+  project's unresolved Epics (the preset's `project`, else the cursor row's; labelled
+  `KEY summary`, type to filter), then asks the title and creates the issue with that
+  Epic as its parent, so the preset's `parent` requirement is met. The sprint is kept,
+  unlike `parent: true`; the two options are mutually exclusive. `esc` at either step
+  cancels without creating.
+
 ## Configuration reference
 
 - **Cache**: section contents are cached under `~/.cache/jira-dash/`; the dashboard

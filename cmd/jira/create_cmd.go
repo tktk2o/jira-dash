@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"strings"
 
 	jirapkg "jira-dash/internal/jira"
+	"jira-dash/internal/preset"
 )
 
 // createFlags holds every flag `jira create` parses. A struct rather than
@@ -22,6 +26,12 @@ type createFlags struct {
 	fieldsJSON, fieldsJSONFile                                 string
 	dryRun                                                     bool
 	format                                                     string
+	presetName, configPath                                     string
+
+	// board and status come only from a preset: neither has a flag, since the
+	// team policy owns them. They sit here so one value flows to Create and to
+	// the dry-run preview.
+	board, status string
 }
 
 func parseCreateFlags(args []string) (createFlags, error) {
@@ -57,6 +67,8 @@ func parseCreateFlags(args []string) (createFlags, error) {
 	fs.StringVar(&f.targetStart, "target-start", "", "target start date (YYYY-MM-DD)")
 	fs.StringVar(&f.due, "due", "", "due date (YYYY-MM-DD)")
 	fs.StringVar(&f.fixVersions, "fix-versions", "", "fix versions, comma-separated")
+	fs.StringVar(&f.presetName, "preset", "", "apply a createPresets entry from the dashboard config")
+	fs.StringVar(&f.configPath, "config", "", "config file to read --preset from (default $JIRA_DASH_CONFIG or ~/.config/jira-dash/config.yml)")
 	fs.StringVar(&f.format, "f", "table", "output format")
 	fs.StringVar(&f.format, "format", "table", "output format")
 	if err := fs.Parse(args); err != nil {
@@ -105,7 +117,6 @@ func postCreateEdit(f createFlags) (jirapkg.Edit, bool) {
 	set(&e.Assignee, f.assignee)
 	set(&e.Priority, f.priority)
 	set(&e.Labels, f.labels)
-	set(&e.Parent, f.parent)
 	set(&e.StoryPoints, f.storyPoints)
 	set(&e.Team, f.team)
 	set(&e.Components, f.components)
@@ -114,6 +125,41 @@ func postCreateEdit(f createFlags) (jirapkg.Edit, bool) {
 	set(&e.Due, f.due)
 	set(&e.FixVersions, f.fixVersions)
 	return e, hasAny
+}
+
+// flagFields is the part of f the preset rules speak about.
+func flagFields(f createFlags) preset.Fields {
+	return preset.Fields{
+		Project: f.project, Type: f.issueType, Sprint: f.sprint,
+		Assignee: f.assignee, Priority: f.priority, Parent: f.parent,
+		StoryPoints: f.storyPoints, Team: f.team,
+		StartDate: f.startDate, TargetStart: f.targetStart, Due: f.due,
+		Labels:      preset.Split(f.labels),
+		FixVersions: preset.Split(f.fixVersions),
+		Components:  preset.Split(f.components),
+	}
+}
+
+// applyPreset makes p the defaults under f: an explicit flag wins a scalar, and
+// lists are merged so a flag adds to the policy's labels rather than dropping them.
+func applyPreset(f createFlags, p preset.Preset) createFlags {
+	m := p.Resolve(flagFields(f))
+	f.project, f.issueType, f.sprint = m.Project, m.Type, m.Sprint
+	f.assignee, f.priority, f.parent = m.Assignee, m.Priority, m.Parent
+	f.storyPoints, f.team = m.StoryPoints, m.Team
+	f.startDate, f.targetStart, f.due = m.StartDate, m.TargetStart, m.Due
+	f.labels = strings.Join(m.Labels, ",")
+	f.fixVersions = strings.Join(m.FixVersions, ",")
+	f.components = strings.Join(m.Components, ",")
+	f.board, f.status = p.Board, p.Status
+	return f
+}
+
+// loadPreset reads --preset's entry; the home directory is only needed for the
+// default config path.
+func loadPreset(f createFlags) (preset.Preset, error) {
+	home, _ := os.UserHomeDir()
+	return preset.LoadFile(preset.ConfigPath(f.configPath, os.Getenv("JIRA_DASH_CONFIG"), home), f.presetName)
 }
 
 // runCreate implements `jira create`.
@@ -126,8 +172,16 @@ func runCreate(ctx context.Context, client jiraClient, args []string, stdout io.
 	if err != nil {
 		return err
 	}
+	var policy preset.Preset
+	if f.presetName != "" {
+		policy, err = loadPreset(f)
+		if err != nil {
+			return err
+		}
+		f = applyPreset(f, policy)
+	}
 	if f.project == "" || f.issueType == "" || f.summary == "" {
-		return fmt.Errorf("create needs -p/--project, -t/--type and -s/--summary")
+		return fmt.Errorf("create needs -p/--project, -t/--type and -s/--summary (or a --preset that sets project and type)")
 	}
 
 	description, err := resolveDescription(f.description, f.descriptionFile, f.editor)
@@ -141,64 +195,106 @@ func runCreate(ctx context.Context, client jiraClient, args []string, stdout io.
 	}
 
 	edit, hasEdit := postCreateEdit(f)
+	missing := preset.Missing(flagFields(f), policy.Required, policy.RequireOneOfLabels)
 
 	if f.dryRun {
-		printCreateDryRun(stdout, f, description, extraFields)
-		return nil
+		printCreateDryRun(stdout, f, description, extraFields, missing)
+		return missingError(missing)
 	}
-	if len(extraFields) > 0 {
-		// See parseFieldsJSON's caller in edit_cmd.go for the same
-		// limitation: neither Client.Create nor Client.Edit takes an
-		// arbitrary field map, only the typed fields above, so there is no
-		// path to actually send these once dry-run is off.
-		return fmt.Errorf("--fields-json / --fields-json-file cannot be sent yet: internal/jira has no generic extra-fields path (dry-run still shows them)")
+	if err := missingError(missing); err != nil {
+		return err
 	}
-
 	issue, err := client.Create(ctx, jirapkg.NewIssue{
 		ProjectKey:  f.project,
 		Type:        f.issueType,
 		Summary:     f.summary,
 		Description: description,
 		Sprint:      f.sprint,
+		Board:       f.board,
+		// parent rides in POST /issue: Jira rejects a subtask created without one.
+		Parent: f.parent,
+		Extra:  extraFields,
 	})
 	if err != nil {
 		return err
 	}
 
+	var editErr error
 	if hasEdit {
-		if err := client.Edit(ctx, issue.Key, edit); err != nil {
-			// The issue itself was created; only the extra fields failed.
-			// Naming the key here is the difference between "nothing
-			// happened" and "go finish this by hand".
-			return fmt.Errorf("created %s, but applying the remaining fields failed: %w", issue.Key, err)
-		}
+		editErr = client.Edit(ctx, issue.Key, edit)
+	}
+	var transitionErr error
+	if f.status != "" {
+		// Attempted even after a failed edit: the two are independent, and the
+		// caller should not have to redo the move by hand as well.
+		transitionErr = client.Transition(ctx, issue.Key, f.status)
+	}
+	if hasEdit || f.status != "" {
 		if refreshed, _, err := client.IssueWithDescription(ctx, issue.Key); err == nil {
 			issue = refreshed
 		}
 	}
 
-	return writeCreateOutput(stdout, format, issue)
+	if err := writeCreateOutput(stdout, format, issue); err != nil {
+		return err
+	}
+	// Printed after the key on purpose: the issue exists, and the key is what
+	// the caller needs to finish by hand.
+	var errs []error
+	if editErr != nil {
+		errs = append(errs, fmt.Errorf("applying the remaining fields failed: %w", editErr))
+	}
+	if transitionErr != nil {
+		errs = append(errs, fmt.Errorf("moving it to %q failed: %w", f.status, transitionErr))
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("created %s, but %w", issue.Key, errors.Join(errs...))
+	}
+	return nil
+}
+
+// missingError names every unmet preset rule at once, so one run fixes them all.
+func missingError(missing []string) error {
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("preset requirements not met, nothing created; missing: %s", strings.Join(missing, ", "))
 }
 
 // printCreateDryRun shows what would be sent without sending it: the base
 // fields NewIssue would carry (customfield ids not resolved - that needs a
 // network call, which --dry-run must not make, per the migration plan),
 // the fields a follow-up Edit would carry, and any --fields-json content.
-func printCreateDryRun(w io.Writer, f createFlags, description string, extraFields map[string]any) {
+func printCreateDryRun(w io.Writer, f createFlags, description string, extraFields map[string]any, missing []string) {
 	_, _ = fmt.Fprintf(w, "POST /issue (project=%s, issuetype=%s)\n", f.project, f.issueType)
 	_, _ = fmt.Fprintf(w, "  summary: %s\n", f.summary)
 	if description != "" {
 		_, _ = fmt.Fprintln(w, "  description: <Markdown, sent as ADF>")
 	}
-	if f.sprint != "" {
+	if f.parent != "" {
+		_, _ = fmt.Fprintf(w, "  parent: %s\n", f.parent)
+	}
+	if f.sprint != "" && f.board != "" {
+		_, _ = fmt.Fprintf(w, "  sprint: %s on board %s (resolved at send time)\n", f.sprint, f.board)
+	} else if f.sprint != "" {
 		_, _ = fmt.Fprintf(w, "  sprint: %s (name/id resolved to a board sprint at send time)\n", f.sprint)
 	}
 	if edit, hasEdit := postCreateEdit(f); hasEdit {
 		_, _ = fmt.Fprintln(w, "then PUT /issue/<new key> with:")
 		printEditPreview(w, edit)
 	}
+	if f.status != "" {
+		_, _ = fmt.Fprintf(w, "then transition to: %s\n", f.status)
+	}
+	if f.presetName != "" {
+		if len(missing) == 0 {
+			_, _ = fmt.Fprintf(w, "preset %s: all requirements met\n", f.presetName)
+		} else {
+			_, _ = fmt.Fprintf(w, "preset %s: missing %s\n", f.presetName, strings.Join(missing, ", "))
+		}
+	}
 	if len(extraFields) > 0 {
-		_, _ = fmt.Fprintln(w, "--fields-json would merge (not currently sendable):")
+		_, _ = fmt.Fprintln(w, "--fields-json merges into POST /issue (flag-derived fields win on a key clash):")
 		for k, v := range extraFields {
 			_, _ = fmt.Fprintf(w, "  %s: %v\n", k, v)
 		}
