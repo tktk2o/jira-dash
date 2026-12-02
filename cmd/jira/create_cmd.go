@@ -117,7 +117,6 @@ func postCreateEdit(f createFlags) (jirapkg.Edit, bool) {
 	set(&e.Assignee, f.assignee)
 	set(&e.Priority, f.priority)
 	set(&e.Labels, f.labels)
-	set(&e.Parent, f.parent)
 	set(&e.StoryPoints, f.storyPoints)
 	set(&e.Team, f.team)
 	set(&e.Components, f.components)
@@ -205,14 +204,6 @@ func runCreate(ctx context.Context, client jiraClient, args []string, stdout io.
 	if err := missingError(missing); err != nil {
 		return err
 	}
-	if len(extraFields) > 0 {
-		// See parseFieldsJSON's caller in edit_cmd.go for the same
-		// limitation: neither Client.Create nor Client.Edit takes an
-		// arbitrary field map, only the typed fields above, so there is no
-		// path to actually send these once dry-run is off.
-		return fmt.Errorf("--fields-json / --fields-json-file cannot be sent yet: internal/jira has no generic extra-fields path (dry-run still shows them)")
-	}
-
 	issue, err := client.Create(ctx, jirapkg.NewIssue{
 		ProjectKey:  f.project,
 		Type:        f.issueType,
@@ -220,6 +211,9 @@ func runCreate(ctx context.Context, client jiraClient, args []string, stdout io.
 		Description: description,
 		Sprint:      f.sprint,
 		Board:       f.board,
+		// parent rides in POST /issue: Jira rejects a subtask created without one.
+		Parent: f.parent,
+		Extra:  extraFields,
 	})
 	if err != nil {
 		return err
@@ -277,6 +271,9 @@ func printCreateDryRun(w io.Writer, f createFlags, description string, extraFiel
 	if description != "" {
 		_, _ = fmt.Fprintln(w, "  description: <Markdown, sent as ADF>")
 	}
+	if f.parent != "" {
+		_, _ = fmt.Fprintf(w, "  parent: %s\n", f.parent)
+	}
 	if f.sprint != "" && f.board != "" {
 		_, _ = fmt.Fprintf(w, "  sprint: %s on board %s (resolved at send time)\n", f.sprint, f.board)
 	} else if f.sprint != "" {
@@ -297,7 +294,7 @@ func printCreateDryRun(w io.Writer, f createFlags, description string, extraFiel
 		}
 	}
 	if len(extraFields) > 0 {
-		_, _ = fmt.Fprintln(w, "--fields-json would merge (not currently sendable):")
+		_, _ = fmt.Fprintln(w, "--fields-json merges into POST /issue (flag-derived fields win on a key clash):")
 		for k, v := range extraFields {
 			_, _ = fmt.Fprintf(w, "  %s: %v\n", k, v)
 		}

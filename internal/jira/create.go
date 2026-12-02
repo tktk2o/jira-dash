@@ -27,6 +27,10 @@ type NewIssue struct {
 	// "parent" field the same way edit.go's Parent does, since the create
 	// and edit endpoints take the same shape for it.
 	Parent string
+	// Extra holds raw fields (--fields-json) merged into POST /issue. A key the
+	// typed fields above also set loses to them, so a flag never gets silently
+	// overridden by a stray JSON key.
+	Extra map[string]any
 }
 
 // rawProjectRef is the shape POST /issue expects to identify the project: a
@@ -53,10 +57,16 @@ func (c *Client) Create(ctx context.Context, n NewIssue) (Issue, error) {
 		return Issue{}, err
 	}
 
-	fields := map[string]any{
+	fields := map[string]any{}
+	for k, v := range n.Extra {
+		fields[k] = v
+	}
+	for k, v := range map[string]any{
 		"project":   rawProjectRef{Key: n.ProjectKey},
 		"issuetype": rawNamed{Name: n.Type},
 		"summary":   n.Summary,
+	} {
+		fields[k] = v
 	}
 	if n.Description != "" {
 		doc := markdownToADF(n.Description)

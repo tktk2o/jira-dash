@@ -78,19 +78,48 @@ func TestCreateRequiresProjectTypeAndSummary(t *testing.T) {
 	}
 }
 
-// --fields-json is accepted and parsed, but internal/jira has no seam to
-// send it for real - this documents that limitation as a loud error rather
-// than a silently dropped field.
-func TestCreateFieldsJSONIsRejectedOnActualSend(t *testing.T) {
+// --fields-json reaches Create as NewIssue.Extra; it is not a follow-up Edit.
+func TestCreatePassesFieldsJSONToCreate(t *testing.T) {
 	fc := &fakeClient{createdIssue: jirapkg.Issue{Key: "ABC-9"}}
 	err := runCreate(context.Background(), fc, []string{
 		"-p", "ABC", "-t", "Bug", "-s", "x", "--fields-json", `{"customfield_10001":"x"}`,
 	}, &bytes.Buffer{})
-	if err == nil {
-		t.Fatal("want an error")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(fc.calls) != 0 {
-		t.Errorf("client was called despite the unsendable field: %v", fc.calls)
+	if fc.lastCreateInput.Extra["customfield_10001"] != "x" {
+		t.Errorf("extra = %v", fc.lastCreateInput.Extra)
+	}
+}
+
+// A subtask needs its parent in the POST itself; Jira returns 400 otherwise.
+func TestCreateSendsParentInCreateNotInFollowUpEdit(t *testing.T) {
+	fc := &fakeClient{createdIssue: jirapkg.Issue{Key: "ABC-9"}}
+	err := runCreate(context.Background(), fc, []string{
+		"-p", "ABC", "-t", "Sub-task", "-s", "x", "-parent", "ABC-1",
+	}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fc.lastCreateInput.Parent != "ABC-1" {
+		t.Errorf("create parent = %q", fc.lastCreateInput.Parent)
+	}
+	if fc.lastEditKey != "" {
+		t.Errorf("parent alone must not trigger a follow-up edit (edit key %q)", fc.lastEditKey)
+	}
+}
+
+func TestCreateDryRunShowsParentInPost(t *testing.T) {
+	var buf bytes.Buffer
+	err := runCreate(context.Background(), &fakeClient{}, []string{
+		"-p", "ABC", "-t", "Sub-task", "-s", "x", "-parent", "ABC-1", "--dry-run",
+	}, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "parent: ABC-1") || strings.Contains(out, "PUT /issue") {
+		t.Errorf("dry-run output = %s", out)
 	}
 }
 

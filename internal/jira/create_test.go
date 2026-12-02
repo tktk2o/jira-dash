@@ -484,3 +484,39 @@ func TestBoardSprintCountsASharedSprintOnce(t *testing.T) {
 		t.Fatalf("got %+v, %v; want sprint 20", got, err)
 	}
 }
+
+// Parent must be in the POST body (subtasks are rejected otherwise), and an
+// Extra key that clashes with a typed field must lose to it.
+func TestCreateSendsParentAndMergesExtraFields(t *testing.T) {
+	var posted map[string]json.RawMessage
+	srv := fieldServer(t, "", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			var req createRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			raw, _ := json.Marshal(req.Fields)
+			_ = json.Unmarshal(raw, &posted)
+			_, _ = w.Write([]byte(`{"key":"PROJ-9"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"key":"PROJ-9","fields":{"summary":"s"}}`))
+	})
+	defer srv.Close()
+
+	c := newTestClient(t, srv.URL)
+	_, err := c.Create(context.Background(), NewIssue{
+		ProjectKey: "PROJ", Type: "Sub-task", Summary: "real", Parent: "PROJ-1",
+		Extra: map[string]any{"summary": "clash", "customfield_10001": 3},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(posted["parent"]) != `{"key":"PROJ-1"}` {
+		t.Errorf("parent = %s", posted["parent"])
+	}
+	if string(posted["summary"]) != `"real"` {
+		t.Errorf("summary = %s, typed field must win", posted["summary"])
+	}
+	if string(posted["customfield_10001"]) != "3" {
+		t.Errorf("extra field missing: %v", posted)
+	}
+}
